@@ -42,6 +42,7 @@ const DS5_INPUT_CONFIG = {
   dpadByte: 7,
   l2AnalogByte: 4,
   r2AnalogByte: 5,
+  imuOffset: 15,
   touchpadOffset: 32,
 };
 
@@ -210,6 +211,9 @@ function ds5_color(serialNumber) {
     '10': 'Chroma Teal',
     '11': 'Chroma Indigo',
     '12': 'Chroma Pearl',
+    '13': 'HyperPop Techno Red',
+    '14': 'HyperPop Remix Green',
+    '15': 'HyperPop Rhythm Blue',
     '30': '30th Anniversary',
     'Z1': 'God of War Ragnarok',
     'Z2': 'Spider-Man 2',
@@ -218,6 +222,10 @@ function ds5_color(serialNumber) {
     'Z6': 'The Last of Us',
     'ZA': 'God of War 20th Anniversary',
     'ZB': 'Icon Blue Limited Edition',
+    'ZC': 'Ghost of Yōtei Limited Edition',
+    'ZD': 'Marathon Limited Edition',
+    'ZE': 'Genshin Impact Limited Edition',
+    'ZF': '007 First Light Limited Edition',
   };
 
   const colorCode = serialNumber.slice(4, 6);
@@ -303,6 +311,8 @@ class DS5Controller extends BaseController {
       const fwversion2 = view.getUint32(52, true);
       const fwversion3 = view.getUint32(56, true);
 
+      const touchpad_id = await this.getSystemInfo(5, 2, 8, false);
+      const touchpad_fw = await this.getSystemInfo(5, 4, 8, false);
       const serial_number = await this.getSystemInfo(1, 19, 17);
       const color = ds5_color(serial_number);
       const infoItems = [
@@ -328,8 +338,10 @@ class DS5Controller extends BaseController {
         { key: l("Venom FW Version"), value: "0x" + dec2hex32(fwversion2), cat: "fw", isExtra: true },
         { key: l("Spider FW Version"), value: "0x" + dec2hex32(fwversion3), cat: "fw", isExtra: true },
 
-        { key: l("Touchpad ID"), value: await this.getSystemInfo(5, 2, 8, false), cat: "hw", isExtra: true, copyable: true },
-        { key: l("Touchpad FW Version"), value: await this.getSystemInfo(5, 4, 8, false), cat: "fw", isExtra: true },
+        // Many controllers (any board, incl. BDM-010 on 2024 firmware) and clones
+        // don't answer the touchpad query
+        ...(touchpad_id !== l("error") ? [{ key: l("Touchpad ID"), value: touchpad_id, cat: "hw", isExtra: true, copyable: true }] : []),
+        ...(touchpad_fw !== l("error") ? [{ key: l("Touchpad FW Version"), value: touchpad_fw, cat: "fw", isExtra: true }] : []),
       ];
 
       const old_controller = build_date.search(/ 2020| 2021/);
@@ -338,6 +350,13 @@ class DS5Controller extends BaseController {
         la("ds5_info_error", {"r": "old"})
         disable_bits |= 2; // 2: outdated firmware
       }
+
+      const clone_reason = await this.detectClone(build_date);
+      if(clone_reason) {
+        la("clone", { "r": clone_reason });
+        disable_bits |= 1; // 1: clone
+      }
+      infoItems.push({ key: l("Device Type"), value: clone_reason ? l("clone") : l("original"), cat: "hw", severity: clone_reason ? 'danger' : undefined });
 
       const nv = await this.queryNvStatus();
       const bd_addr = await this.getBdAddr();
@@ -546,11 +565,36 @@ class DS5Controller extends BaseController {
     if(a == 0x05) return "BDM-030";
     if(a == 0x06) return "BDM-040";
     if(a == 0x07 || a == 0x08) return "BDM-050";
-    // TODO 0x09..0x10?
+    if(a == 0x09) return "BDM-060R";
+    // TODO 0x10?
     if(a == 0x11) return "BDM-060M";
     // TODO 0x12?
     if(a == 0x13) return "BDM-060X";
     return l("Unknown");
+  }
+
+  /**
+   * Look for signs that this is a counterfeit DualSense (issue #222).
+   * @param {string} build_date - FW build date from report 0x20, e.g. "Jan 29 2024"
+   * @returns {string|null} Short reason if it looks like a clone, otherwise null
+   */
+  async detectClone(build_date) {
+    // A firmware built in a future year can't be genuine (one clone reports "Jan 29 2034")
+    const build_year = parseInt(build_date.trim().slice(-4), 10);
+    if(build_year > new Date().getFullYear()) {
+      return "build_date";
+    }
+
+    // Every genuine controller answers the stick finetune query; this is also
+    // what the connect flow reads to save the finetune history
+    try {
+      if(!(await this.getInMemoryModuleData())) {
+        return "finetune";
+      }
+    } catch(_e) {
+      return "finetune";
+    }
+    return null;
   }
 
   async getInMemoryModuleData() {
